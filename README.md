@@ -85,6 +85,71 @@ from the judge seeing the evidence, not from a stronger ranking. The gap to
 0.947 is large; v2 may not close it. It was built because the evidence
 upgrade is real and cheap, not because a better fit was found.
 
+## v3 — the farm plan is the upgrade; the model still does not move
+
+Guru's call after v2 ("harus di upgrade", 2 Des 18:28 WIB): v2 was only a
+presentation upgrade, so v3 had to be a real one — inside the competition's
+rules, which say the value must follow from the snapshot's own figures (TVL,
+seven-day growth, time with no token) and never from a hardcoded list of
+names. No data from outside the snapshot is used anywhere in this entry.
+
+**The model did NOT change — again, and this time the search was wider.**
+Thirty-five candidate evaluations on the same three-fold walk-forward
+protocol (expanding window by listing year, 90-day embargo, category
+adjustments from the train window only, paired bootstrap 95% CIs):
+
+| Candidate | Pooled med \|log err\| | Spearman | Verdict |
+|---|---|---|---|
+| v1: OLS log(mcap/TVL) ~ log10(TVL) + shrunk category intercept | 1.1242 | 0.3904 | kept |
+| OLS + fitted growth | 1.0670 | 0.4746 | rejected — coefficient flips sign between eras (+0.084 in the 2023 fold, −0.025 in 2024 and 2025); pooled gain inside noise (CI [−0.32, +0.21] on the median difference) |
+| Tree ensembles (HistGBR, RandomForest, GradientBoosting) | 1.39–1.45 | 0.19–0.37 | rejected — much worse (overfit on 128 training rows) |
+| OLS/ridge interaction terms | 1.44–2.20 | −0.15–0.35 | rejected — much worse |
+| OLS + fitted age | 1.7400 | 0.1614 | rejected — much worse |
+| Chain adjustment (main chain, shrunk) | 1.1214 | 0.4237 | rejected — CI [−0.076, +0.006] includes 0 |
+| Median / trimmed-mean category adjustment | 1.1242 | 0.37–0.39 | rejected — no gain |
+| Shrinkage prior/cap grid (4/8/20 × 0.3/0.5/1.0) | 1.09–1.12 | 0.29–0.44 | rejected — all CIs include 0 |
+| Target log(mcap) directly | 1.1242 | 0.3904 | identical by construction — the slope just shifts by ln 10 |
+| Odds + log(age)×log(TVL) interaction | log-loss 0.7254 vs 0.7302 | — | rejected — both log-loss and Brier CIs include 0, and the full-fit coefficient flips sign vs the folds |
+
+The diagnosis stands: the snapshot's ten fields carry almost no signal
+beyond log10(TVL) and category. v1's fit is, measurably, at this data's
+ceiling — now confirmed by three rounds of testing (v1's own splits, v2's
+13 candidates, v3's ~35 evaluations).
+
+**What v3 changes — the farm plan (judge criterion 3, second after the
+model):**
+- The core action now matches the category's mechanism with its amounts
+  stated: supply-and-borrow for lending (borrow half the supplied amount),
+  half-and-half liquidity for dexes, a delta-neutral hedge for perpetuals
+  ($half long + $half short), YES and NO shares for prediction markets,
+  lock-and-mint for CDPs, curated-vault deposits for risk curators — 30
+  branches, all functions of the protocol's own category, chains and TVL
+  tier. v1 even sent yield-vault farmers to provide pool liquidity, the
+  wrong mechanism; v3 sends them to the vault.
+- The weekly step names the specific repeat for that mechanism (repay $5
+  and re-borrow, top the vault up by $5, re-open the hedge, restake
+  rewards, bridge $5) instead of the generic "a deposit, a borrow, a swap
+  or a vote". Insurance is the one weekly action that spends no gas — it
+  only checks the policy — and its gas budget and hours reflect that
+  (3 transactions, ~1 hour, vs 13 transactions for the rest).
+- The farm runs on the cheapest chain the protocol supports, and the gas
+  budget counts the transactions the plan actually needs and says what the
+  same farm would cost on the protocol's first chain: 56 of the 198 rows
+  name a cheaper chain (e.g. infiniFi: $0.65 of gas on Monad vs $78.00 on
+  Ethereum).
+- The dashboard's evidence strip now states the v3 trials and the
+  growth sign-flip in the open, and the screenshots were re-taken: the
+  board shot now shows the scatter and the table (not just the header),
+  and the filtered shot shows the Dexs table.
+
+Honest expectation: the board ranking is identical to v1/v2 — the model
+is unchanged — so v3's gain, if any, comes from the judge reading better
+farm plans, not from a stronger ranking. Criterion 3 is the second-most
+important criterion, and v3 is a real upgrade there, but the 0.947 line
+still requires beating most of a field that iterates fitted models, and
+this data has no more signal to give the model. The next step is to submit
+v3 and read its dev rate.
+
 ## Run it
 
 ```sh

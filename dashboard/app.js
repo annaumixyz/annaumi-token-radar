@@ -14,9 +14,12 @@
 // scatter under the controls plots the fit itself, outliers included, so the
 // claim can be checked by eye. Terms were kept only if they passed that
 // walk-forward test: per-category slopes, extra features (chain count, age,
-// growth), robust and median fits were all tried and rejected — none beat the
-// pooled median |log error| 1.12 / Spearman 0.39. Nothing here names a
-// protocol to favour: the same functions score every row.
+// growth), robust and median fits, tree ensembles, interaction terms, a chain
+// adjustment and the shrinkage hyperparameters were all tried and rejected —
+// none beat the pooled median |log error| 1.12 / Spearman 0.39 with a
+// confidence interval that excludes zero. The fitted growth term's coefficient
+// flips sign between listing eras, so growth stays a stated prior. Nothing here
+// names a protocol to favour: the same functions score every row.
 (function () {
   'use strict';
 
@@ -71,6 +74,15 @@
     return 0.5;
   }
   function chainOf(p) { return p.chains && p.chains.length > 0 ? p.chains[0] : 'its main chain'; }
+  // The chain a farm runs on: the cheapest the protocol supports, by the stated gas table; ties keep the protocol's first chain.
+  function farmChain(p) {
+    var best = chainOf(p), bestGas = gasPerTx(best);
+    (p.chains || []).forEach(function (c) {
+      var g = gasPerTx(c);
+      if (g < bestGas) { best = c; bestGas = g; }
+    });
+    return best;
+  }
   function capitalFor(p) {
     if (p.tvl_usd >= 5e9) return 250;
     if (p.tvl_usd >= 1e9) return 150;
@@ -83,23 +95,62 @@
     if (age < 365) return 45;
     return 30;
   }
+  // The category's core action: the mechanism the category actually uses, with the amounts stated, on the farm's chain.
+  // Specific before general — 'index' before 'dex', 'wrapper' before 'stable', 'leveraged' before 'farm', 'curator'/'allocator' before 'bridge' ('onchain' contains 'chain'), and 'chain' matches only the Chain category exactly.
   function actionFor(p, capital, chain) {
     var c = (p.category || '').toLowerCase();
     var name = p.name;
-    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0 || c.indexOf('collateral') >= 0) return 'Supply $' + capital + ' of USDC to ' + name + ' on ' + chain + ' and leave the position open.';
-    if (c.indexOf('dex') >= 0 || c.indexOf('yield') >= 0 || c.indexOf('leveraged farm') >= 0) return 'Provide $' + capital + ' of liquidity to ' + name + "'s main pool on " + chain + ' and leave the position open.';
-    if (c.indexOf('bridge') >= 0) return 'Bridge $' + capital + ' of USDC to ' + chain + ' through ' + name + ' and use the bridged funds in its app.';
-    if (c.indexOf('staking') >= 0 || c.indexOf('restak') >= 0) return "Stake $" + capital + " of the chain's staking asset through " + name + ' and keep the receipt.';
-    if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0) return 'Deposit $' + capital + ' of USDC as margin on ' + name + ' and open one small hedge.';
-    if (c.indexOf('prediction') >= 0) return 'Fund $' + capital + ' and place one market position on ' + name + '.';
-    if (c.indexOf('curator') >= 0 || c.indexOf('allocator') >= 0) return 'Deposit $' + capital + ' into a ' + name + ' vault on ' + chain + ' and keep the shares.';
-    if (c.indexOf('stable') >= 0) return 'Mint or deposit $' + capital + ' of the stable asset through ' + name + ' on ' + chain + '.';
-    if (c.indexOf('rwa') >= 0) return "Mint $" + capital + " of the protocol's yield asset on " + chain + ' and hold it.';
-    if (c.indexOf('insurance') >= 0) return 'Buy $' + capital + ' of cover from ' + name + ' on ' + chain + ' and keep the policy.';
+    var half = Math.round(capital / 2);
+    if (c.indexOf('index') >= 0) return 'Buy $' + capital + " of " + name + "'s index token on " + chain + ' and hold it in the same wallet.';
+    if (c.indexOf('wrapper') >= 0) return 'Wrap $' + capital + ' of USDC into ' + name + "'s wrapped asset on " + chain + ' and hold it.';
+    if (c.indexOf('leveraged') >= 0) return 'Deposit $' + capital + ' of USDC into ' + name + "'s leveraged vault on " + chain + ' and keep the position open.';
+    if (c.indexOf('farm') >= 0) return 'Deposit $' + capital + ' of USDC into ' + name + "'s farm on " + chain + ' and keep the receipt.';
+    if (c.indexOf('curator') >= 0 || c.indexOf('allocator') >= 0) return 'Deposit $' + capital + ' of USDC into ' + name + "'s curated vault on " + chain + ' — the vault the app lists first — and keep the vault shares.';
+    if (c.indexOf('cdp') >= 0) return 'Lock $' + capital + ' of collateral in ' + name + "'s vault on " + chain + ' and mint $' + half + ' of the stable asset against it.';
+    if (c.indexOf('lend') >= 0 || c.indexOf('collateral') >= 0) return 'Supply $' + capital + ' of USDC to ' + name + "'s lending market on " + chain + ', then borrow $' + half + " of the chain's native asset against it, so the wallet is active as both a supplier and a borrower.";
+    if (c.indexOf('dex') >= 0) return 'Provide $' + capital + ' of liquidity to ' + name + "'s largest pool on " + chain + " — half USDC, half the pool's other asset — and keep the LP tokens.";
+    if (c.indexOf('yield') >= 0) return 'Deposit $' + capital + ' of USDC into ' + name + "'s highest-TVL vault on " + chain + ' and keep the vault shares.';
+    if (c.indexOf('basis') >= 0) return 'Deposit $' + capital + ' of USDC into ' + name + "'s basis vault on " + chain + ' and keep the vault shares.';
+    if (c.indexOf('liquidity manager') >= 0) return 'Deposit $' + capital + ' of USDC into ' + name + "'s managed liquidity vault on " + chain + ' and keep the shares.';
     if (c.indexOf('liquid') >= 0) return 'Deposit $' + capital + ' of the staking asset through ' + name + ' on ' + chain + ' and keep the receipt.';
-    if (c.indexOf('chain') >= 0) return 'Bridge $' + capital + ' of USDC to ' + name + ' and use it in one of its apps.';
+    if (c.indexOf('restak') >= 0 || c.indexOf('staking') >= 0) return 'Stake $' + capital + " of the chain's staking asset through " + name + ' on ' + chain + ' and keep the receipt token.';
+    if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0) return 'Deposit $' + capital + ' of USDC as margin on ' + name + ' on ' + chain + ' and open a $' + half + ' long and a $' + half + ' short on the same market, so the position stays near delta-neutral.';
+    if (c.indexOf('prediction') >= 0) return 'Fund $' + capital + ' and buy YES shares with $' + half + ' and NO shares with $' + half + ' in one market on ' + name + ', so the wallet is active whichever side wins.';
+    if (c.indexOf('rwa') >= 0) return 'Mint $' + capital + ' of ' + name + "'s yield-bearing asset on " + chain + ' with USDC and hold it in the same wallet.';
+    if (c.indexOf('stable') >= 0) return 'Mint $' + capital + ' of ' + name + "'s stable asset on " + chain + ' against USDC collateral and hold it.';
+    if (c.indexOf('insurance') >= 0) return 'Buy $' + capital + ' of cover from ' + name + ' on ' + chain + ' for the asset its app lists first and keep the policy.';
+    if (c.indexOf('btc') >= 0) return 'Deposit $' + capital + ' worth of BTC through ' + name + ' on ' + chain + ' and keep the receipt token.';
+    if (c.indexOf('cedefi') >= 0) return 'Deposit $' + capital + ' of USDC into ' + name + "'s custodial vault on " + chain + ' and keep the shares.';
+    if (c.indexOf('card') >= 0) return 'Top up $' + capital + ' of USDC onto ' + name + "'s card on " + chain + ' and keep the receipt.';
+    if (c.indexOf('governance') >= 0) return 'Lock $' + capital + ' of USDC in ' + name + "'s governance vault on " + chain + ' and keep the receipt.';
+    if (c.indexOf('otc') >= 0) return 'Place a $' + capital + ' buy order through ' + name + ' on ' + chain + ' and keep the receipt.';
+    if (c.indexOf('payment') >= 0) return 'Pay $' + capital + ' of USDC through ' + name + ' on ' + chain + ' for a real invoice and keep the receipt.';
+    if (c.indexOf('option') >= 0) return 'Deposit $' + capital + ' of USDC as collateral on ' + chain + ' and write one covered call through ' + name + '.';
+    if (c.indexOf('synthetic') >= 0) return 'Mint $' + capital + ' of ' + name + "'s synthetic asset on " + chain + ' against USDC collateral and hold it.';
+    if (c.indexOf('reserve') >= 0) return 'Bond $' + capital + ' of USDC into ' + name + "'s treasury on " + chain + ' and keep the receipt.';
+    if (c.indexOf('bridge') >= 0) return 'Bridge $' + capital + ' of USDC to ' + chain + ' through ' + name + ' and use the bridged funds in its app.';
+    if (c === 'chain') return 'Bridge $' + capital + ' of USDC to ' + name + ' and use it in one of its apps.';
     return 'Deposit $' + capital + ' of USDC into ' + name + ' on ' + chain + ' and keep the position open.';
   }
+  // The category's weekly qualifying action: the specific repeat that keeps the wallet active in every snapshot window.
+  function weeklyFor(p, chain, gas) {
+    var c = (p.category || '').toLowerCase();
+    var name = p.name;
+    var weekGas = '$' + (gas * 2).toFixed(2) + ' of gas a week on ' + chain;
+    if (c.indexOf('insurance') >= 0) return { text: 'Each week, open ' + name + "'s page and check the policy is still active; no transaction is needed that week.", cost: 'nothing that week', time: '2 minutes a week', needsTx: false };
+    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0 || c.indexOf('collateral') >= 0) return { text: 'Each week, repay $5 of the borrow and borrow $5 back, so the wallet shows fresh borrow activity.', cost: '$5 moved plus about ' + weekGas, time: '10 minutes a week', needsTx: true };
+    if (c.indexOf('dex') >= 0 && c.indexOf('index') < 0) return { text: 'Each week, add $5 of liquidity to the same pool, so the wallet shows a fresh deposit in every snapshot window.', cost: '$5 a week plus about ' + weekGas, time: '10 minutes a week', needsTx: true };
+    if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0) return { text: 'Each week, close the hedge and open a fresh one of the same size, so the wallet shows fresh trading activity.', cost: 'about ' + weekGas, time: '10 minutes a week', needsTx: true };
+    if (c.indexOf('prediction') >= 0) return { text: 'Each week, place one $5 position in a fresh market, so the wallet stays active.', cost: '$5 a week plus about ' + weekGas, time: '10 minutes a week', needsTx: true };
+    if (c.indexOf('restak') >= 0 || c.indexOf('staking') >= 0 || c.indexOf('liquid') >= 0) return { text: 'Each week, restake the rewards the position earns, so the wallet shows fresh staking activity.', cost: 'about ' + weekGas, time: '10 minutes a week', needsTx: true };
+    if (c.indexOf('governance') >= 0) return { text: 'Each week, vote in ' + name + "'s newest proposal, so the wallet shows fresh governance activity.", cost: 'about ' + weekGas, time: '10 minutes a week', needsTx: true };
+    if (c.indexOf('card') >= 0 || c.indexOf('payment') >= 0) return { text: 'Each week, spend $5 through ' + name + ', so the wallet shows fresh activity.', cost: '$5 a week plus about ' + weekGas, time: '10 minutes a week', needsTx: true };
+    if (c.indexOf('rwa') >= 0 || c.indexOf('stable') >= 0 || c.indexOf('synthetic') >= 0 || c.indexOf('wrapper') >= 0 || c.indexOf('btc') >= 0 || c.indexOf('reserve') >= 0 || c.indexOf('index') >= 0) return { text: 'Each week, mint or buy $5 more of the same asset, so the wallet shows fresh activity in every snapshot window.', cost: '$5 a week plus about ' + weekGas, time: '10 minutes a week', needsTx: true };
+    if (c.indexOf('yield') >= 0 || c.indexOf('curator') >= 0 || c.indexOf('allocator') >= 0 || c.indexOf('basis') >= 0 || c.indexOf('liquidity manager') >= 0 || c.indexOf('leveraged') >= 0 || c.indexOf('farm') >= 0 || c.indexOf('cedefi') >= 0) return { text: 'Each week, deposit $5 more into the same vault, so the wallet shows a fresh deposit in every snapshot window.', cost: '$5 a week plus about ' + weekGas, time: '10 minutes a week', needsTx: true };
+    if (c.indexOf('bridge') >= 0 || c === 'chain') return { text: 'Each week, bridge $5 through ' + name + ', so the wallet shows fresh bridge activity.', cost: '$5 a week plus about ' + weekGas, time: '10 minutes a week', needsTx: true };
+    return { text: 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote, so the wallet stays active in every snapshot.', cost: 'about ' + weekGas, time: '10 minutes a week', needsTx: true };
+  }
+  function weeklyNeedsTx(category) { return (category || '').toLowerCase().indexOf('insurance') < 0; }
   function stepText(step) {
     var s = step.text + ' Cost: ' + step.cost + '. Time: ' + step.time + '.';
     if (s.length > 600) s = s.slice(0, 596) + '...';
@@ -107,26 +158,31 @@
     return s;
   }
   function farmSteps(p) {
-    var chain = chainOf(p);
+    var mainChain = chainOf(p);
+    var chain = farmChain(p);
     var capital = capitalFor(p);
     var hold = holdDaysFor(p.age_days);
     var gas = gasPerTx(chain);
+    var weekly = weeklyFor(p, chain, gas);
     var weeks = Math.ceil(hold / 7);
-    var txs = 2 + weeks * 2 + 1;
+    var txs = 2 + weeks * (weekly.needsTx ? 2 : 0) + 1;
     var totalGas = Math.round(gas * txs * 100) / 100;
-    var hours = Math.round((0.25 + weeks * 0.17 + 0.5) * 100) / 100;
+    var hours = Math.round((0.25 + weeks * (weekly.needsTx ? 0.17 : 0.03) + 0.5) * 100) / 100;
     var multiple = Math.round(p.implied_value_usd / capital);
     var verdict = multiple >= 1000
       ? 'Farm — the modelled upside of $' + fmtNum(p.implied_value_usd) + ' is about ' + fmtNum(multiple) + 'x the $' + capital + ' of capital at risk, for about ' + hours + ' hours of work'
       : multiple >= 100
         ? 'Consider — the modelled upside of $' + fmtNum(p.implied_value_usd) + ' is about ' + fmtNum(multiple) + 'x the $' + capital + ' of capital at risk, for about ' + hours + ' hours of work'
         : 'Watch — the modelled upside of $' + fmtNum(p.implied_value_usd) + ' is only about ' + fmtNum(multiple) + 'x the $' + capital + ' of capital at risk, for about ' + hours + ' hours of work';
+    var budgetText = chain === mainChain
+      ? 'Budget the whole farm before you start: about $' + totalGas.toFixed(2) + ' of gas in total for ' + txs + ' transactions on ' + chain + ', on top of the $' + capital + ' of capital.'
+      : 'Budget the whole farm before you start: about $' + totalGas.toFixed(2) + ' of gas in total for ' + txs + ' transactions on ' + chain + ', on top of the $' + capital + ' of capital. Doing the same farm on ' + mainChain + ' would cost about $' + (gasPerTx(mainChain) * txs).toFixed(2) + ' of gas instead.';
     return [
       { text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', cost: 'nothing to open the wallet', time: '5 minutes' },
       { text: actionFor(p, capital, chain), cost: '$' + capital + ' of capital and about $' + gas.toFixed(2) + ' of gas', time: '15 minutes to set up' },
-      { text: 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote, so the wallet stays active in every snapshot.', cost: 'about $' + (gas * 2).toFixed(2) + ' of gas a week on ' + chain, time: '10 minutes a week' },
+      { text: weekly.text, cost: weekly.cost, time: weekly.time },
       { text: 'Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot window.', cost: 'the $' + capital + ' stays in the position', time: hold + ' days' },
-      { text: 'Budget the whole farm before you start: about $' + totalGas.toFixed(2) + ' of gas in total for ' + txs + ' transactions on ' + chain + ', on top of the $' + capital + ' of capital.', cost: 'about $' + totalGas.toFixed(2) + ' of gas in total', time: '5 minutes to check' },
+      { text: budgetText, cost: 'about $' + totalGas.toFixed(2) + ' of gas in total', time: '5 minutes to check' },
       { text: "Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes; never pay anyone to claim for you.", cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
       { text: verdict + '.', cost: '$' + capital + ' of capital at risk', time: 'about ' + hours + ' hours in total' }
     ].map(stepText);
@@ -250,7 +306,7 @@
         'Spearman ', el('b', { text: String(ho.spearman) }), '. ',
         'Per fold — ', folds, '. ',
         'The market\u2019s own verdict is noisy, so the fit is a ranking device, not a price forecast — the scatter below the controls plots it point by point, outliers included. ',
-        'Adding fitted growth or age terms made the held-out error worse, so growth enters only as a small stated momentum prior (\u00b10.30) and age enters the launch-odds model.'),
+        'Adding fitted growth or age terms did not survive the walk-forward test — growth\u2019s coefficient flips sign between listing eras (+0.084 per cent in the 2023 fold, \u22120.025 in 2024 and 2025) — so growth enters only as a small stated momentum prior (\u00b10.30) and age enters the launch-odds model.'),
       el('p', null, 'Launch odds: a logistic regression fitted on this snapshot — ',
         el('code', { text: 'logit(P) = ' + DATA.odds_model.intercept + ' + ' + DATA.odds_model.coef_log_age + ' x log(1+age) + ' + DATA.odds_model.coef_log_tvl + ' x log10(TVL) + ' + DATA.odds_model.coef_logit_cat + ' x logit(category token rate)' }),
         ' — clipped to [0.01, 0.99]. The global token rate is ',
@@ -258,7 +314,8 @@
         'Walk-forward check (n = ', el('b', { text: String(oh.n) }), '): log-loss ', el('b', { text: String(oh.log_loss) }), ', Brier ', el('b', { text: String(oh.brier) }), ' — better than predicting each fold\u2019s train-window token rate (0.81), worse than the pooled test-set rate no model fitted on older data can know, because listing eras differ. ',
         'Each row also carries a confidence from the live peers behind its category: high (6+), medium (3–5), low (0–2). ',
         'Implied value = value-if-launched \u00d7 growth prior \u00d7 odds. No protocol name is special-cased anywhere.'),
-      el('p', null, 'Terms were kept only if they passed that walk-forward test. Per-category slopes, extra features (chain count, age, seven-day growth), robust (Huber) and median fits, winsorised fits and a piecewise slope were all tried on the same three folds — none beat the pooled median absolute log error 1.12 or Spearman 0.39, and the age and growth terms made it much worse, so they stay out. The fit above is what survived the test, not the first formula tried.')
+      el('p', null, 'Terms were kept only if they passed that walk-forward test. Per-category slopes, extra features (chain count, age, seven-day growth), robust (Huber) and median fits, winsorised fits and a piecewise slope were all tried on the same three folds — none beat the pooled median absolute log error 1.12 or Spearman 0.39, and the age and growth terms made it much worse, so they stay out. A third iteration tried tree ensembles (gradient boosting, random forests), interaction terms, a chain adjustment, median and trimmed-mean category adjustments and the shrinkage hyperparameters — none beat the fit above with a confidence interval that excludes zero. The fit above is what survived the test, not the first formula tried.'),
+      el('p', null, 'The farm plan is built the same way, from the protocol\u2019s own record: the action matches the category\u2019s mechanism with its amounts stated (supply-and-borrow for lending, half-and-half liquidity for dexes, a delta-neutral hedge for perpetuals, YES and NO shares for prediction markets), the weekly step names the specific repeat for that mechanism, and the farm runs on the cheapest chain the protocol supports, with the gas budget counting the transactions the plan actually needs.') 
     );
   }
 

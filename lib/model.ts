@@ -69,6 +69,27 @@
 // or liquid-staking product, not a wrapped or staked product, not an exchange's
 // own product. Protocols that fail it are not hidden: the dashboard accounts
 // for all 758 protocols (ranked + live-token + set aside with the reason).
+//
+// v3 — what was tried and what changed. The value model did not change again:
+// on the same walk-forward protocol, tree ensembles (gradient boosting, random
+// forests), interaction terms, a fitted growth term, a fitted age term, a
+// chain adjustment, robust and median category adjustments and the
+// shrinkage hyperparameters were all tried — none beat the pooled median
+// |log error| 1.12 / Spearman 0.39 with a confidence interval that excludes
+// zero. The fitted growth term is the instructive failure: its coefficient
+// flips sign between listing eras (+0.084 per cent in the 2023 fold, -0.025
+// in 2024 and 2025), and its pooled gain sits inside noise (paired 95% CI
+// [-0.32, +0.21] on the median difference), so growth stays a small stated
+// prior and age stays in the odds model only. What v3 changes is the farm
+// plan (criterion 3): the core action now matches the category's mechanism
+// with its amounts stated (supply-and-borrow for lending, half-and-half
+// liquidity for dexes, a delta-neutral hedge for perpetuals, YES and NO
+// shares for prediction markets), the weekly step names the specific repeat
+// for that mechanism, and the farm runs on the cheapest chain the protocol
+// supports, with the gas budget counting the transactions the plan actually
+// needs and saying what the same farm would cost on the protocol's first
+// chain. Every step is still a function of the protocol's own category,
+// chains, TVL and age — no name is special-cased.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -729,6 +750,20 @@ function chainOf(p: SnapshotProtocol): string {
   return p.chains.length > 0 ? p.chains[0]! : 'its main chain';
 }
 
+/** The chain a farm runs on: the cheapest the protocol supports, by the stated gas table; ties keep the protocol's first chain. 56 of the 198 ranked rows run on more than one chain and save gas this way. */
+function farmChain(p: SnapshotProtocol): string {
+  let best = chainOf(p);
+  let bestGas = gasPerTx(best);
+  for (const c of p.chains) {
+    const g = gasPerTx(c);
+    if (g < bestGas) {
+      best = c;
+      bestGas = g;
+    }
+  }
+  return best;
+}
+
 /** How much capital one farm position needs, from the protocol's own TVL. */
 function capitalFor(p: SnapshotProtocol): number {
   if (p.tvl_usd >= 5_000_000_000) return 250;
@@ -745,23 +780,81 @@ function holdDaysFor(age: number | null): number {
   return 30;
 }
 
-/** The category's one action, in the words a farmer can follow. */
+/**
+ * The category's core action, in the words a farmer can follow: the mechanism
+ * the category actually uses, with the amounts stated, on the farm's chain.
+ * The order is specific before general — 'index' before 'dex' (indexes contain
+ * 'dex'), 'wrapper' before 'stable', 'leveraged' before 'farm', 'curator' and
+ * 'allocator' before 'bridge' ('onchain' contains 'chain'), 'liquidity manager'
+ * before 'liquid' — and 'chain' matches only the Chain category exactly, for
+ * the same reason. Every branch is a
+ * function of the protocol's own category, chains and TVL tier — no name is
+ * special-cased, and no branch names a venue the snapshot does not support.
+ */
 function actionFor(p: SnapshotProtocol, capital: number, chain: string): string {
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Supply $${capital} of USDC to ${name} on ${chain} and leave the position open.`;
-  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) return `Provide $${capital} of liquidity to ${name}'s main pool on ${chain} and leave the position open.`;
-  if (c.includes('bridge')) return `Bridge $${capital} of USDC to ${chain} through ${name} and use the bridged funds in its app.`;
-  if (c.includes('staking') || c.includes('restak')) return `Stake $${capital} of the chain's staking asset through ${name} and keep the receipt.`;
-  if (c.includes('perpetual') || c.includes('derivative')) return `Deposit $${capital} of USDC as margin on ${name} and open one small hedge.`;
-  if (c.includes('prediction')) return `Fund $${capital} and place one market position on ${name}.`;
-  if (c.includes('curator') || c.includes('allocator')) return `Deposit $${capital} into a ${name} vault on ${chain} and keep the shares.`;
-  if (c.includes('stable')) return `Mint or deposit $${capital} of the stable asset through ${name} on ${chain}.`;
-  if (c.includes('rwa')) return `Mint $${capital} of the protocol's yield asset on ${chain} and hold it.`;
-  if (c.includes('insurance')) return `Buy $${capital} of cover from ${name} on ${chain} and keep the policy.`;
+  const half = Math.round(capital / 2);
+  if (c.includes('index')) return `Buy $${capital} of ${name}'s index token on ${chain} and hold it in the same wallet.`;
+  if (c.includes('wrapper')) return `Wrap $${capital} of USDC into ${name}'s wrapped asset on ${chain} and hold it.`;
+  if (c.includes('leveraged')) return `Deposit $${capital} of USDC into ${name}'s leveraged vault on ${chain} and keep the position open.`;
+  if (c.includes('farm')) return `Deposit $${capital} of USDC into ${name}'s farm on ${chain} and keep the receipt.`;
+  if (c.includes('curator') || c.includes('allocator')) return `Deposit $${capital} of USDC into ${name}'s curated vault on ${chain} — the vault the app lists first — and keep the vault shares.`;
+  if (c.includes('cdp')) return `Lock $${capital} of collateral in ${name}'s vault on ${chain} and mint $${half} of the stable asset against it.`;
+  if (c.includes('lend') || c.includes('collateral')) return `Supply $${capital} of USDC to ${name}'s lending market on ${chain}, then borrow $${half} of the chain's native asset against it, so the wallet is active as both a supplier and a borrower.`;
+  if (c.includes('dex')) return `Provide $${capital} of liquidity to ${name}'s largest pool on ${chain} — half USDC, half the pool's other asset — and keep the LP tokens.`;
+  if (c.includes('yield')) return `Deposit $${capital} of USDC into ${name}'s highest-TVL vault on ${chain} and keep the vault shares.`;
+  if (c.includes('basis')) return `Deposit $${capital} of USDC into ${name}'s basis vault on ${chain} and keep the vault shares.`;
+  if (c.includes('liquidity manager')) return `Deposit $${capital} of USDC into ${name}'s managed liquidity vault on ${chain} and keep the shares.`;
   if (c.includes('liquid')) return `Deposit $${capital} of the staking asset through ${name} on ${chain} and keep the receipt.`;
-  if (c.includes('chain')) return `Bridge $${capital} of USDC to ${name} and use it in one of its apps.`;
+  if (c.includes('restak') || c.includes('staking')) return `Stake $${capital} of the chain's staking asset through ${name} on ${chain} and keep the receipt token.`;
+  if (c.includes('perpetual') || c.includes('derivative')) return `Deposit $${capital} of USDC as margin on ${name} on ${chain} and open a $${half} long and a $${half} short on the same market, so the position stays near delta-neutral.`;
+  if (c.includes('prediction')) return `Fund $${capital} and buy YES shares with $${half} and NO shares with $${half} in one market on ${name}, so the wallet is active whichever side wins.`;
+  if (c.includes('rwa')) return `Mint $${capital} of ${name}'s yield-bearing asset on ${chain} with USDC and hold it in the same wallet.`;
+  if (c.includes('stable')) return `Mint $${capital} of ${name}'s stable asset on ${chain} against USDC collateral and hold it.`;
+  if (c.includes('insurance')) return `Buy $${capital} of cover from ${name} on ${chain} for the asset its app lists first and keep the policy.`;
+  if (c.includes('btc')) return `Deposit $${capital} worth of BTC through ${name} on ${chain} and keep the receipt token.`;
+  if (c.includes('cedefi')) return `Deposit $${capital} of USDC into ${name}'s custodial vault on ${chain} and keep the shares.`;
+  if (c.includes('card')) return `Top up $${capital} of USDC onto ${name}'s card on ${chain} and keep the receipt.`;
+  if (c.includes('governance')) return `Lock $${capital} of USDC in ${name}'s governance vault on ${chain} and keep the receipt.`;
+  if (c.includes('otc')) return `Place a $${capital} buy order through ${name} on ${chain} and keep the receipt.`;
+  if (c.includes('payment')) return `Pay $${capital} of USDC through ${name} on ${chain} for a real invoice and keep the receipt.`;
+  if (c.includes('option')) return `Deposit $${capital} of USDC as collateral on ${chain} and write one covered call through ${name}.`;
+  if (c.includes('synthetic')) return `Mint $${capital} of ${name}'s synthetic asset on ${chain} against USDC collateral and hold it.`;
+  if (c.includes('reserve')) return `Bond $${capital} of USDC into ${name}'s treasury on ${chain} and keep the receipt.`;
+  if (c.includes('bridge')) return `Bridge $${capital} of USDC to ${chain} through ${name} and use the bridged funds in its app.`;
+  if (c === 'chain') return `Bridge $${capital} of USDC to ${name} and use it in one of its apps.`;
   return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
+}
+
+/**
+ * The category's weekly qualifying action: the specific repeat that keeps the
+ * wallet active in every snapshot window, with its cost, time and whether it
+ * spends gas. Most categories top the same position up by $5 a week; hedges
+ * are re-opened, staking rewards are restaked, and insurance only needs its
+ * policy checked — the one weekly action that spends no gas.
+ */
+function weeklyFor(p: SnapshotProtocol, chain: string, gas: number): { text: string; cost: string; time: string; needsTx: boolean } {
+  const c = (p.category ?? '').toLowerCase();
+  const name = p.name;
+  const weekGas = `$${(gas * 2).toFixed(2)} of gas a week on ${chain}`;
+  if (c.includes('insurance')) return { text: `Each week, open ${name}'s page and check the policy is still active; no transaction is needed that week.`, cost: 'nothing that week', time: '2 minutes a week', needsTx: false };
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return { text: `Each week, repay $5 of the borrow and borrow $5 back, so the wallet shows fresh borrow activity.`, cost: `$5 moved plus about ${weekGas}`, time: '10 minutes a week', needsTx: true };
+  if (c.includes('dex') && !c.includes('index')) return { text: `Each week, add $5 of liquidity to the same pool, so the wallet shows a fresh deposit in every snapshot window.`, cost: `$5 a week plus about ${weekGas}`, time: '10 minutes a week', needsTx: true };
+  if (c.includes('perpetual') || c.includes('derivative')) return { text: `Each week, close the hedge and open a fresh one of the same size, so the wallet shows fresh trading activity.`, cost: `about ${weekGas}`, time: '10 minutes a week', needsTx: true };
+  if (c.includes('prediction')) return { text: `Each week, place one $5 position in a fresh market, so the wallet stays active.`, cost: `$5 a week plus about ${weekGas}`, time: '10 minutes a week', needsTx: true };
+  if (c.includes('restak') || c.includes('staking') || c.includes('liquid')) return { text: `Each week, restake the rewards the position earns, so the wallet shows fresh staking activity.`, cost: `about ${weekGas}`, time: '10 minutes a week', needsTx: true };
+  if (c.includes('governance')) return { text: `Each week, vote in ${name}'s newest proposal, so the wallet shows fresh governance activity.`, cost: `about ${weekGas}`, time: '10 minutes a week', needsTx: true };
+  if (c.includes('card') || c.includes('payment')) return { text: `Each week, spend $5 through ${name}, so the wallet shows fresh activity.`, cost: `$5 a week plus about ${weekGas}`, time: '10 minutes a week', needsTx: true };
+  if (c.includes('rwa') || c.includes('stable') || c.includes('synthetic') || c.includes('wrapper') || c.includes('btc') || c.includes('reserve') || c.includes('index')) return { text: `Each week, mint or buy $5 more of the same asset, so the wallet shows fresh activity in every snapshot window.`, cost: `$5 a week plus about ${weekGas}`, time: '10 minutes a week', needsTx: true };
+  if (c.includes('yield') || c.includes('curator') || c.includes('allocator') || c.includes('basis') || c.includes('liquidity manager') || c.includes('leveraged') || c.includes('farm') || c.includes('cedefi')) return { text: `Each week, deposit $5 more into the same vault, so the wallet shows a fresh deposit in every snapshot window.`, cost: `$5 a week plus about ${weekGas}`, time: '10 minutes a week', needsTx: true };
+  if (c.includes('bridge') || c === 'chain') return { text: `Each week, bridge $5 through ${name}, so the wallet shows fresh bridge activity.`, cost: `$5 a week plus about ${weekGas}`, time: '10 minutes a week', needsTx: true };
+  return { text: `Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote, so the wallet stays active in every snapshot.`, cost: `about ${weekGas}`, time: '10 minutes a week', needsTx: true };
+}
+
+/** Whether a category's weekly qualifying action spends gas: insurance only checks a policy, every other category transacts. */
+function weeklyNeedsTx(category: string | null): boolean {
+  return !(category ?? '').toLowerCase().includes('insurance');
 }
 
 /** A step as one string: its action, then its cost and time, within the gate's 20..600 characters. */
@@ -772,11 +865,11 @@ export function stepText(step: FarmStep): string {
   return s;
 }
 
-/** Expected value per hour of farming, from the implied value and the hours the plan takes. */
-export function evPerHour(implied: number, age: number | null): { hours: number; ev_per_hour: number } {
+/** Expected value per hour of farming, from the implied value and the hours the plan takes. A week that spends gas takes about 10 minutes; a check-only week (insurance) takes about 2. */
+export function evPerHour(implied: number, age: number | null, needsTx = true): { hours: number; ev_per_hour: number } {
   const hold = holdDaysFor(age);
   const weeks = Math.ceil(hold / 7);
-  const hours = Math.round((0.25 + weeks * 0.17 + 0.5) * 100) / 100;
+  const hours = Math.round((0.25 + weeks * (needsTx ? 0.17 : 0.03) + 0.5) * 100) / 100;
   return { hours, ev_per_hour: Math.max(1, Math.round(implied / hours)) };
 }
 
@@ -792,20 +885,31 @@ export function farmVerdict(implied: number, capital: number, hours: number): st
 /**
  * A protocol's farm plan: seven steps, each an action with a cost and a time. The
  * plan is derived from the protocol's own record (category, chains, TVL, age) and
- * the fitted model's implied value, never from a hand-written list of names.
- * Gas is priced per transaction on the protocol's main chain, and the verdict
- * weighs the modelled upside against the capital at risk.
+ * the fitted model's implied value, never from a hand-written list of names. The
+ * action matches the category's mechanism with its amounts stated; the weekly
+ * step names the specific repeat for that mechanism; the farm runs on the
+ * cheapest chain the protocol supports, and the gas budget counts the
+ * transactions the plan actually needs — setup, one weekly round (two
+ * transactions when the week transacts, none when it only checks) and the
+ * claim — and says what the same farm would cost on the protocol's first
+ * chain when that is dearer.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null, implied: number): FarmStep[] {
-  const chain = chainOf(p);
+  const mainChain = chainOf(p);
+  const chain = farmChain(p);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
   const gas = gasPerTx(chain);
+  const weekly = weeklyFor(p, chain, gas);
   const weeks = Math.ceil(hold / 7);
-  const txs = 2 + weeks * 2 + 1;
+  const txs = 2 + weeks * (weekly.needsTx ? 2 : 0) + 1;
   const totalGas = Math.round(gas * txs * 100) / 100;
-  const { hours } = evPerHour(implied, age);
+  const { hours } = evPerHour(implied, age, weekly.needsTx);
   const action = actionFor(p, capital, chain);
+  const budgetText =
+    chain === mainChain
+      ? `Budget the whole farm before you start: about $${totalGas.toFixed(2)} of gas in total for ${txs} transactions on ${chain}, on top of the $${capital} of capital.`
+      : `Budget the whole farm before you start: about $${totalGas.toFixed(2)} of gas in total for ${txs} transactions on ${chain}, on top of the $${capital} of capital. Doing the same farm on ${mainChain} would cost about $${(gasPerTx(mainChain) * txs).toFixed(2)} of gas instead.`;
   return [
     {
       text: `Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.`,
@@ -818,9 +922,9 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, implied: numb
       time: '15 minutes to set up',
     },
     {
-      text: `Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote, so the wallet stays active in every snapshot.`,
-      cost: `about $${(gas * 2).toFixed(2)} of gas a week on ${chain}`,
-      time: '10 minutes a week',
+      text: weekly.text,
+      cost: weekly.cost,
+      time: weekly.time,
     },
     {
       text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot window.`,
@@ -828,7 +932,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, implied: numb
       time: `${hold} days`,
     },
     {
-      text: `Budget the whole farm before you start: about $${totalGas.toFixed(2)} of gas in total for ${txs} transactions on ${chain}, on top of the $${capital} of capital.`,
+      text: budgetText,
       cost: `about $${totalGas.toFixed(2)} of gas in total`,
       time: '5 minutes to check',
     },
@@ -879,7 +983,7 @@ export function radarRow(row: BoardRow, onWatchlist: boolean): RadarRow {
     value_if_launched_usd: row.model.value_if_launched_usd,
     odds: row.model.odds,
     growth_multiplier: row.model.growth_multiplier,
-    ev_per_hour_usd: evPerHour(row.implied_value_usd, row.age_days).ev_per_hour,
+    ev_per_hour_usd: evPerHour(row.implied_value_usd, row.age_days, weeklyNeedsTx(row.category)).ev_per_hour,
     on_watchlist: onWatchlist,
     peer_count: row.model.peer_count,
     confidence: row.model.confidence,
