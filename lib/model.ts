@@ -222,6 +222,20 @@ export interface Coverage {
   set_aside_reasons: Record<string, number>;
 }
 
+/** One fitted-vs-actual point for the evidence scatter: the model's fitted log(mcap/TVL) against a live-token protocol's actual log(mcap/TVL). */
+export interface FitPoint {
+  x: number;
+  y: number;
+}
+
+/** One live-token peer for the detail view's comparables table. */
+export interface PeerEntry {
+  slug: string;
+  name: string;
+  tvl_usd: number;
+  mcap_usd: number;
+}
+
 /** Everything the dashboard needs: the board, the live set, and the model it runs. */
 export interface RadarData {
   as_of: string;
@@ -245,6 +259,10 @@ export interface RadarData {
   live_size: number;
   rows: RadarRow[];
   live: LiveRow[];
+  /** Fitted-vs-actual log(mcap/TVL) for the 128 live-token protocols the value model was fitted on — the evidence scatter. */
+  fit_scatter: FitPoint[];
+  /** Per category, the three largest live-token protocols by market cap — the detail view's comparables. */
+  peer_table: Record<string, PeerEntry[]>;
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -942,6 +960,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const odds = fitOddsModel(snapshot);
   const board = buildBoard(snapshot, fit, odds);
   const live = liveRows(snapshot);
+  const fit_scatter = fitScatter(snapshot, fit);
+  const peer_table = peerTable(snapshot);
   const watchlist = new Set(snapshot.watchlist);
   const early = board.filter((r) => !watchlist.has(r.slug)).length;
   const radar: RadarData = {
@@ -966,8 +986,40 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     live_size: live.length,
     rows: board.map((r) => radarRow(r, watchlist.has(r.slug))),
     live,
+    fit_scatter,
+    peer_table,
   };
   return { board, radar };
+}
+
+/** The fitted-vs-actual scatter for the evidence strip: one point per live-token protocol the value model was fitted on, fitted log(mcap/TVL) against the actual. Rounded to 4 decimals; deterministic. In-sample by construction — the held-out numbers beside it are the walk-forward check. */
+export function fitScatter(snapshot: Snapshot, fit: FittedModel): FitPoint[] {
+  return snapshot.protocols
+    .filter((p) => !isPreToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0)
+    .map((p) => {
+      const { log_ratio } = fittedRatio(p, fit);
+      return { x: log_ratio, y: round4(Math.log(p.mcap_usd! / p.tvl_usd)) };
+    })
+    .sort((a, b) => a.x - b.x || a.y - b.y);
+}
+
+/** The live-token comparables per category: the three largest live-token protocols by market cap in each category, for the detail view. */
+export function peerTable(snapshot: Snapshot): Record<string, PeerEntry[]> {
+  const byCat = new Map<string, SnapshotProtocol[]>();
+  for (const p of snapshot.protocols) {
+    if (isPreToken(p) || p.mcap_usd === null || p.mcap_usd <= 0) continue;
+    const c = p.category ?? 'null';
+    const list = byCat.get(c) ?? [];
+    list.push(p);
+    byCat.set(c, list);
+  }
+  const out: Record<string, PeerEntry[]> = {};
+  for (const c of [...byCat.keys()].sort()) {
+    const list = byCat.get(c)!;
+    list.sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0) || b.tvl_usd - a.tvl_usd);
+    out[c] = list.slice(0, 3).map((p) => ({ slug: p.slug, name: p.name, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd! }));
+  }
+  return out;
 }
 
 /** The snapshot out of a file's text, refused unless it is the shape the model scores. */

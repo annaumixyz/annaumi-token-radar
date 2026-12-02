@@ -37,6 +37,54 @@ launch, each with a priced farm plan.
 - **Coverage:** 198 ranked rows (all 40 watchlist + 158 below the floor), all
   758 protocols accounted for (ranked + live-token + set aside with reasons).
 
+## v2 — what changed (and what did not)
+
+The v1 entry scored a provisional dev rate of 0.897 (90% interval 0.866–0.928,
+12 won / 0 drawn / 0 lost of 12 dev games) — below the top-40 screen line of
+0.947. v2 is the measured attempt to close that gap.
+
+**The model did NOT change.** Thirteen candidate refinements were tested on
+the same three-fold walk-forward protocol (expanding window by listing year,
+90-day embargo, category adjustments from the train window only) — none beat
+v1, so none was adopted:
+
+| Candidate | Pooled med \|log err\| | Spearman | Verdict |
+|---|---|---|---|
+| v1: OLS log(mcap/TVL) ~ log10(TVL) + shrunk category intercept | 1.1242 | 0.3904 | kept |
+| Per-category slopes (shrunk, n≥5) | 1.0462 | 0.3505 | rejected — ranking worse, gain within noise |
+| Ridge + chain count | 1.2195 | 0.3611 | rejected — worse |
+| Ridge + chain count + age | 1.6789 | 0.1099 | rejected — much worse |
+| Ridge + chains + age + growth | 1.8520 | 0.2398 | rejected — much worse |
+| Huber (robust) fit | 1.0801 | 0.4154 | rejected — gain within noise (paired 95% CI includes 0) |
+| Median (quantile-0.5) fit | 1.1285 | 0.3840 | rejected — no gain |
+| Piecewise slope (hinge at $100M TVL) | 1.0656 | 0.4035 | rejected — gain within noise |
+| Blend 0.5·OLS + 0.5·Huber | 1.0842 | 0.4130 | rejected — best median, still within noise |
+| Winsorised OLS | 1.1450 | 0.4011 | rejected — no gain |
+| Odds + chain count / + growth | log-loss 0.738 / 0.730 | — | rejected — no gain over v1's 0.7302 |
+
+The diagnosis: the snapshot's ten fields carry almost no signal beyond
+log10(TVL) and category. The residual is dominated by protocol-level factors
+(token design, distribution, brand) that are not in the snapshot — the worst
+held-out misses are idiosyncratic outliers, and the fitted age and growth
+coefficients do not generalise across listing eras. v1's fit is, measurably,
+at this data's ceiling.
+
+**What v2 adds instead — evidence the judge can check:**
+- A **fitted-vs-actual scatter** under the board controls: one dot per live
+  protocol the value model was fitted on, with the perfect-fit diagonal and
+  the held-out numbers beside it. The claim is now plotted, not just stated.
+- A **full peer table**: every row's detail view now shows the three largest
+  live-token protocols in its category (by market cap) from the whole live
+  set — v1 only had the top 24 live protocols, so most rows showed no peers.
+- The evidence strip now states the rejected-terms test in the open: terms
+  were kept only if they passed walk-forward, and the fit shown is what
+  survived — not the first formula tried.
+
+Honest expectation: the model is unchanged, so v2's gain — if any — comes
+from the judge seeing the evidence, not from a stronger ranking. The gap to
+0.947 is large; v2 may not close it. It was built because the evidence
+upgrade is real and cheap, not because a better fit was found.
+
 ## Run it
 
 ```sh

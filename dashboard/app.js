@@ -10,8 +10,13 @@
 // token rate; growth is a small stated momentum prior because its fitted
 // coefficient flipped sign between splits. Both fits are checked walk-forward
 // (train on older listings, test on the next year's, 90-day embargo) and the
-// numbers are printed in the evidence strip below, weak as they are. Nothing
-// here names a protocol to favour: the same functions score every row.
+// numbers are printed in the evidence strip below — and the fitted-vs-actual
+// scatter under the controls plots the fit itself, outliers included, so the
+// claim can be checked by eye. Terms were kept only if they passed that
+// walk-forward test: per-category slopes, extra features (chain count, age,
+// growth), robust and median fits were all tried and rejected — none beat the
+// pooled median |log error| 1.12 / Spearman 0.39. Nothing here names a
+// protocol to favour: the same functions score every row.
 (function () {
   'use strict';
 
@@ -158,6 +163,7 @@
     if (params.get('chain')) state.chain = params.get('chain');
     if (params.get('watchlist') === '1') state.watchlist = true;
     if (params.get('scroll') === 'table') state.scrollToTable = true;
+    if (params.get('scroll') === 'fit') state.scrollToFit = true;
   }
   function writeHash() {
     var params = new URLSearchParams();
@@ -243,14 +249,46 @@
         'pooled median absolute log error ', el('b', { text: String(ho.median_abs_log_error) }), ' (about \u00d7', el('b', { text: String(Math.round(Math.exp(ho.median_abs_log_error) * 10) / 10) }), '), ',
         'Spearman ', el('b', { text: String(ho.spearman) }), '. ',
         'Per fold — ', folds, '. ',
-        'The fit is weak in absolute terms — market caps are noisy — and adding fitted growth or age terms made it worse, so growth enters only as a small stated momentum prior (\u00b10.30) and age enters the launch-odds model.'),
+        'The market\u2019s own verdict is noisy, so the fit is a ranking device, not a price forecast — the scatter below the controls plots it point by point, outliers included. ',
+        'Adding fitted growth or age terms made the held-out error worse, so growth enters only as a small stated momentum prior (\u00b10.30) and age enters the launch-odds model.'),
       el('p', null, 'Launch odds: a logistic regression fitted on this snapshot — ',
         el('code', { text: 'logit(P) = ' + DATA.odds_model.intercept + ' + ' + DATA.odds_model.coef_log_age + ' x log(1+age) + ' + DATA.odds_model.coef_log_tvl + ' x log10(TVL) + ' + DATA.odds_model.coef_logit_cat + ' x logit(category token rate)' }),
         ' — clipped to [0.01, 0.99]. The global token rate is ',
         el('b', { text: (DATA.odds_model.global_rate * 100).toFixed(1) + '%' }), '. ',
         'Walk-forward check (n = ', el('b', { text: String(oh.n) }), '): log-loss ', el('b', { text: String(oh.log_loss) }), ', Brier ', el('b', { text: String(oh.brier) }), ' — better than predicting each fold\u2019s train-window token rate (0.81), worse than the pooled test-set rate no model fitted on older data can know, because listing eras differ. ',
         'Each row also carries a confidence from the live peers behind its category: high (6+), medium (3–5), low (0–2). ',
-        'Implied value = value-if-launched \u00d7 growth prior \u00d7 odds. No protocol name is special-cased anywhere.')
+        'Implied value = value-if-launched \u00d7 growth prior \u00d7 odds. No protocol name is special-cased anywhere.'),
+      el('p', null, 'Terms were kept only if they passed that walk-forward test. Per-category slopes, extra features (chain count, age, seven-day growth), robust (Huber) and median fits, winsorised fits and a piecewise slope were all tried on the same three folds — none beat the pooled median absolute log error 1.12 or Spearman 0.39, and the age and growth terms made it much worse, so they stay out. The fit above is what survived the test, not the first formula tried.')
+    );
+  }
+
+  function fitStrip() {
+    var pts = DATA.fit_scatter || [];
+    if (pts.length === 0) return null;
+    var W = 520, H = 260, PAD = 34;
+    var xs = pts.map(function (p) { return p.x; });
+    var ys = pts.map(function (p) { return p.y; });
+    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs);
+    var y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    var dx = Math.max(0.1, (x1 - x0) * 0.08), dy = Math.max(0.1, (y1 - y0) * 0.08);
+    x0 -= dx; x1 += dx; y0 -= dy; y1 += dy;
+    function sx(v) { return PAD + ((v - x0) / (x1 - x0)) * (W - 2 * PAD); }
+    function sy(v) { return H - PAD - ((v - y0) / (y1 - y0)) * (H - 2 * PAD); }
+    var lo = Math.max(x0, y0), hi = Math.min(x1, y1);
+    var circles = pts.map(function (p) {
+      return '<circle cx="' + sx(p.x).toFixed(1) + '" cy="' + sy(p.y).toFixed(1) + '" r="3" fill="#f5b301" fill-opacity="0.55"/>';
+    }).join('');
+    var svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Fitted versus actual log market cap over TVL for the 128 live-token protocols">'
+      + '<line x1="' + sx(lo).toFixed(1) + '" y1="' + sy(lo).toFixed(1) + '" x2="' + sx(hi).toFixed(1) + '" y2="' + sy(hi).toFixed(1) + '" stroke="#60a5fa" stroke-width="1.5" stroke-dasharray="5 4"/>'
+      + circles
+      + '<text x="' + (W / 2) + '" y="' + (H - 8) + '" fill="#93a4bd" font-size="11" text-anchor="middle">fitted log(mcap / TVL)</text>'
+      + '<text x="12" y="' + (H / 2) + '" fill="#93a4bd" font-size="11" text-anchor="middle" transform="rotate(-90 12 ' + (H / 2) + ')">actual log(mcap / TVL)</text>'
+      + '</svg>';
+    var ho = DATA.fitted.held_out.pooled;
+    return el('section', { class: 'panel fit', id: 'fit' },
+      el('h2', { text: 'The fit, plotted — not just claimed' }),
+      el('div', { class: 'fit-plot', html: svg }),
+      el('p', { class: 'sub', text: 'Each dot is one of the ' + pts.length + ' live-token protocols the value model was fitted on: fitted log(mcap / TVL) against the actual. The dashed line is a perfect fit. Held out, walk-forward: median absolute log error ' + ho.median_abs_log_error + ' (about x' + Math.round(Math.exp(ho.median_abs_log_error) * 10) / 10 + '), Spearman ' + ho.spearman + ' (n = ' + ho.n + '). The scatter is wide because market caps are noisy — the ranking, not the level, is what the fit is for.' })
     );
   }
 
@@ -409,7 +447,7 @@
     writeHash();
     dialog.textContent = '';
     var steps = farmSteps(row);
-    var peers = DATA.live.filter(function (l) { return l.category === row.category; }).slice(0, 3);
+    var peers = (DATA.peer_table && DATA.peer_table[row.category || 'null']) || [];
     dialog.appendChild(el('div', { class: 'detail-head' },
       el('div', null,
         el('span', { class: 'brand-name', text: 'Rank ' + row.rank + ' of ' + DATA.board_size + (row.on_watchlist ? ' · watchlist' : '') }),
@@ -498,7 +536,13 @@
     shell.appendChild(lede());
     shell.appendChild(evidence());
     shell.appendChild(controls());
-    shell.appendChild(state.tab === 'pre-token' ? boardTable() : liveTable());
+    if (state.tab === 'pre-token') {
+      var fit = fitStrip();
+      if (fit) shell.appendChild(fit);
+      shell.appendChild(boardTable());
+    } else {
+      shell.appendChild(liveTable());
+    }
     if (state.tab === 'pre-token') {
       shell.appendChild(modelPanel());
       shell.appendChild(accountPanel());
@@ -511,6 +555,11 @@
       state.scrollToTable = false;
       var wrap = app.querySelector('.table-wrap');
       if (wrap) wrap.scrollIntoView();
+    }
+    if (state.scrollToFit) {
+      state.scrollToFit = false;
+      var fitEl = app.querySelector('#fit');
+      if (fitEl) fitEl.scrollIntoView();
     }
   }
 

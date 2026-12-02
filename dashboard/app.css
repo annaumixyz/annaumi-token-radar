@@ -112,3 +112,8 @@ tbody tr[data-selected="true"] { background: var(--panel-2); box-shadow: inset 3
   .facts { grid-template-columns: repeat(2, 1fr); }
   .equation { grid-template-columns: 1fr; }
 }
+.fit { padding: 16px 18px; }
+.fit h2 { margin: 0 0 6px; font-size: 17px; }
+.fit-plot { max-width: 560px; margin: 0 auto 8px; }
+.fit-plot svg { display: block; width: 100%; height: auto; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
+.fit p { color: var(--muted); margin: 0; }
